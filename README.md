@@ -1,0 +1,120 @@
+<div align="center">
+
+# ✈️ SkyWatch
+
+**A real-time global flight tracking and event-detection platform.**
+
+Live aircraft positions in, meaningful events out: geofence breaches, holding patterns, and anomalies.
+
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![Kafka API](https://img.shields.io/badge/Kafka_API-Redpanda-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostGIS_+_TimescaleDB-4169E1?logo=postgresql&logoColor=white)
+![RabbitMQ](https://img.shields.io/badge/RabbitMQ-FF6600?logo=rabbitmq&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-DC382D?logo=redis&logoColor=white)
+![Status](https://img.shields.io/badge/status-in_development-orange)
+
+</div>
+
+---
+
+## 📌 What it does
+
+SkyWatch ingests live ADS-B state vectors (position, altitude, speed, heading, vertical rate), keeps both a live picture and a complete history, and runs detectors over the stream:
+
+| | Capability |
+|---|---|
+| 🗺️ | Live map with current positions and trails |
+| 🚧 | **Geofence alerts** when aircraft enter or leave watched zones |
+| 🔄 | **Holding-pattern detection** from sustained turning at steady altitude |
+| ⚠️ | **Anomaly detection**: emergency squawks, rapid descents, impossible position jumps, signal loss |
+| 🔔 | **Reliable notifications** with retries and dead-lettering |
+| ⏪ | **Replay**: re-run recorded traffic at 10-50x speed to test detectors and measure throughput |
+
+## 🧠 The engineering problems it demonstrates
+
+- **Polling within a hard rate limit.** The free OpenSky tier meters requests in credits, so a budget-aware scheduler decides which regions to poll, and how often.
+- **Deduplication.** The upstream API repeats unchanged states; each position is stored once.
+- **Ordering and partitioning.** Messages are keyed by aircraft so each plane's updates stay in order.
+- **Spatial indexing.** PostGIS and GiST indexes for zone checks and bounding-box queries.
+- **Time-series storage.** TimescaleDB hypertables with compression and retention.
+- **Failure handling.** Idempotent consumers, dead-letter queues, replayable history.
+
+## 🔄 How it works
+
+```mermaid
+flowchart LR
+    SRC["🛰️ OpenSky API<br/>or replay generator"] --> POLL["⏱️ Credit-aware poller"]
+    POLL --> RAW[["flights.raw"]]
+    RAW --> NORM["🧹 Normalize + dedupe"]
+    NORM --> POS[["flights.positions"]]
+    POS --> STORE["💾 Storage writer"]
+    POS --> DET["🔍 Detectors"]
+    POS --> LIVE["📡 Live feed"]
+    STORE --> DB[("PostGIS + TimescaleDB")]
+    DET --> EVT[["flights.events"]]
+    EVT --> ALERT["📬 RabbitMQ alert workers"]
+    DB --> API["⚡ FastAPI"]
+    LIVE --> MAP["🗺️ Live map"]
+    API --> MAP
+```
+
+## 🧰 Stack
+
+| Tool | Role |
+|---|---|
+| **FastAPI** | Query API, WebSocket/SSE live feed |
+| **Redpanda (Kafka API)** | The position stream: replay, partitioning, consumer groups |
+| **RabbitMQ** | Alert delivery with retries and DLQ |
+| **PostgreSQL + PostGIS + TimescaleDB** | Spatial queries, time-series history, continuous aggregates |
+| **Redis** | Dedupe keys, hot "current positions" cache |
+| **uv · pytest · ruff** | Tooling |
+
+Design decisions are recorded in [`docs/adr`](docs/adr).
+
+## 🗺️ Roadmap
+
+- [x] **Step 1:** Infrastructure and project skeleton with dependency health checks
+- [ ] **Step 2:** Database schema (PostGIS + TimescaleDB) and migrations
+- [ ] **Step 3:** OpenSky client: OAuth2, credit tracking, state-vector parsing
+- [ ] **Step 4:** Credit-aware poll scheduler publishing to Kafka
+- [ ] **Step 5:** Normalizer and deduplication, with a dead-letter topic
+- [ ] **Step 6:** Storage writer: batch inserts and current-state upserts
+- [ ] **Step 7:** Query API: bounding box, aircraft history, trails
+- [ ] **Step 8:** Live map over WebSocket/SSE
+- [ ] **Step 9:** Geofences and alert delivery
+- [ ] **Step 10:** Holding-pattern and anomaly detection
+- [ ] **Step 11:** Replay generator and load testing
+- [ ] **Step 12:** Observability, CI, containerized services
+
+## 🚀 Getting started
+
+**Requirements:** Python 3.12, [uv](https://docs.astral.sh/uv/), Docker Desktop.
+
+```bash
+# 1. Start the infrastructure
+cp .env.example .env
+docker compose up -d
+docker compose ps            # wait until everything is "healthy"
+
+# 2. Install dependencies and run the API
+uv sync
+uv run uvicorn skywatch.main:app --reload
+```
+
+Then open:
+
+- `http://localhost:8000/health/ready`: every dependency should report `ok`
+- `http://localhost:8000/docs`: interactive API docs
+- `http://localhost:8088`: Redpanda Console
+- `http://localhost:15673`: RabbitMQ management (`skywatch` / `skywatch`)
+
+Run the tests with `uv run pytest`.
+
+## 📡 Data and attribution
+
+Flight data comes from [The OpenSky Network](https://opensky-network.org). The free API is for research and non-commercial use, so this project is a technical demonstration. **It is not for navigation, air-traffic, or safety-critical use.**
+
+## 📄 License
+
+To be decided.

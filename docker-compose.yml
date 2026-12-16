@@ -1,0 +1,96 @@
+# Infrastructure only. The Python services run locally with `uv run`.
+# Host ports are offset (5433, 5673, 15673, 8088) so they don't clash with a
+# Postgres / RabbitMQ already installed on the machine.
+name: skywatch
+
+services:
+  postgres:
+    # Community image: Postgres 17 + TimescaleDB + PostGIS in one container
+    image: ngosang/timescaledb-postgis:2.24.0-pg17-postgis3.6
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-skywatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-skywatch}
+      POSTGRES_DB: ${POSTGRES_DB:-skywatch}
+    ports: ["5433:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-skywatch} -d ${POSTGRES_DB:-skywatch}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redpanda:
+    # Kafka-compatible broker, single node, development mode
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.9
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+      - --memory 1G
+      - --default-log-level=info
+    ports:
+      - "19092:19092"   # Kafka API (for apps running on the host)
+      - "18081:18081"   # Schema Registry
+      - "19644:9644"    # Admin API
+    volumes: [redpanda:/var/lib/redpanda/data]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:v3.7.3
+    entrypoint: /bin/sh
+    command: -c 'echo "$$CONSOLE_CONFIG_FILE" > /tmp/config.yml; /app/console'
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:9092"]
+          schemaRegistry:
+            enabled: true
+            urls: ["http://redpanda:8081"]
+        redpanda:
+          adminApi:
+            enabled: true
+            urls: ["http://redpanda:9644"]
+    ports: ["8088:8080"]
+    depends_on:
+      redpanda: {condition: service_healthy}
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-skywatch}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-skywatch}
+    ports:
+      - "5673:5672"     # AMQP
+      - "15673:15672"   # management UI
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  pgdata:
+  redpanda:
+  rabbitdata:
