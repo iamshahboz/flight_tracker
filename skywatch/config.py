@@ -20,5 +20,12 @@ class Settings(BaseSettings):
     )
     opensky_timeout_s: float = 20.0
 
+    # Poller (Step 4)
+    poller_daily_credit_budget: int = 4000  # a standard account; anonymous is capped at 400
+    poller_reserve_fraction: float = 0.1  # never plan to spend the last 10%
+    poller_min_interval_s: float = 10.0  # never poll one region faster than this
+    kafka_raw_topic: str = "flights.raw"
+    kafka_raw_partitions: int = 6
+
 
 settings = Settings()

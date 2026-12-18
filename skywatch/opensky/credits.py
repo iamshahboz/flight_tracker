@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 COST_TIERS = ((25.0, 1), (100.0, 2), (400.0, 3))
 WORLD_COST = 4
+DEFAULT_BLOCK_S = 900.0  # how long to stay away after a 429 that gave no wait time
 
 
 @dataclass(frozen=True)
@@ -69,10 +70,18 @@ class CreditTracker:
 
     def record_rate_limited(self, retry_after: float | None) -> None:
         self.remaining = 0
-        if retry_after is not None:
-            self._blocked_until = self._clock() + retry_after
+        wait = retry_after if retry_after is not None else DEFAULT_BLOCK_S
+        self._blocked_until = self._clock() + wait
+
+    def blocked_for(self) -> float:
+        """Seconds left before we may try again after a 429 (0 if not blocked)."""
+        return max(self._blocked_until - self._clock(), 0.0)
 
     def can_afford(self, cost: int) -> bool:
-        if self._clock() < self._blocked_until:
-            return False
+        if self._blocked_until:
+            if self._clock() < self._blocked_until:
+                return False
+            # The block is over. We no longer know the balance until the next response says.
+            self._blocked_until = 0.0
+            self.remaining = None
         return self.remaining is None or self.remaining >= cost

@@ -74,6 +74,17 @@ def test_rate_limit_blocks_until_retry_after_passes():
     tracker = CreditTracker(clock=lambda: now[0])
     tracker.record_rate_limited(retry_after=60)
     assert not tracker.can_afford(1)
+    assert tracker.blocked_for() == 60
     now[0] += 61
-    tracker.remaining = 4000  # a new day brought credits back
+    assert tracker.can_afford(1)  # the block expired on its own
+    assert tracker.remaining is None  # and the balance is unknown until the next response
+    assert tracker.blocked_for() == 0
+
+
+def test_rate_limit_without_a_wait_time_still_expires():
+    now = [0.0]
+    tracker = CreditTracker(clock=lambda: now[0])
+    tracker.record_rate_limited(retry_after=None)
+    assert not tracker.can_afford(1)
+    now[0] += 901
     assert tracker.can_afford(1)
