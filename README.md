@@ -34,7 +34,8 @@ SkyWatch ingests live ADS-B state vectors (position, altitude, speed, heading, v
 ## 🧠 The engineering problems it demonstrates
 
 - **Polling within a hard rate limit.** The free OpenSky tier meters requests in credits, so a budget-aware scheduler decides which regions to poll, and how often.
-- **Deduplication.** The upstream API repeats unchanged states; each position is stored once.
+- **Deduplication.** The upstream API repeats unchanged states, and retries can repeat messages; each position is stored once.
+- **Delivery guarantees.** At-least-once processing: offsets are committed only after the output is safely written, and every consumer tolerates replays.
 - **Ordering and partitioning.** Messages are keyed by aircraft so each plane's updates stay in order.
 - **Spatial indexing.** PostGIS and GiST indexes for zone checks and bounding-box queries.
 - **Time-series storage.** TimescaleDB hypertables with compression and retention.
@@ -67,7 +68,7 @@ flowchart LR
 | **Redpanda (Kafka API)** | The position stream: replay, partitioning, consumer groups |
 | **RabbitMQ** | Alert delivery with retries and DLQ |
 | **PostgreSQL + PostGIS + TimescaleDB** | Spatial queries, time-series history, continuous aggregates |
-| **Redis** | Dedupe keys, hot "current positions" cache |
+| **Redis** | Dedupe keys (in use), hot "current positions" cache (planned) |
 | **uv · pytest · ruff** | Tooling |
 
 Design decisions are recorded in [`docs/adr`](docs/adr).
@@ -75,10 +76,10 @@ Design decisions are recorded in [`docs/adr`](docs/adr).
 ## 🗺️ Roadmap
 
 - [x] **Step 1:** Infrastructure and project skeleton with dependency health checks
-- [ ] **Step 2:** Database schema (PostGIS + TimescaleDB) and migrations
-- [ ] **Step 3:** OpenSky client: OAuth2, credit tracking, state-vector parsing
-- [ ] **Step 4:** Credit-aware poll scheduler publishing to Kafka
-- [ ] **Step 5:** Normalizer and deduplication, with a dead-letter topic
+- [x] **Step 2:** Database schema (PostGIS + TimescaleDB) and migrations
+- [x] **Step 3:** OpenSky client: OAuth2, credit tracking, state-vector parsing
+- [x] **Step 4:** Credit-aware poll scheduler publishing to Kafka
+- [x] **Step 5:** Normalizer and deduplication, with a dead-letter topic
 - [ ] **Step 6:** Storage writer: batch inserts and current-state upserts
 - [ ] **Step 7:** Query API: bounding box, aircraft history, trails
 - [ ] **Step 8:** Live map over WebSocket/SSE
@@ -89,16 +90,19 @@ Design decisions are recorded in [`docs/adr`](docs/adr).
 
 ## 🚀 Getting started
 
-**Requirements:** Python 3.12, [uv](https://docs.astral.sh/uv/), Docker Desktop.
+**Requirements:** Python 3.12, [uv](https://docs.astral.sh/uv/), Docker Desktop, and a free [OpenSky](https://opensky-network.org) account (an API client ID and secret; without them the poller runs in a much slower anonymous mode).
 
 ```bash
-# 1. Start the infrastructure
-cp .env.example .env
+# 1. Configure and start the infrastructure
+cp .env.example .env         # then add your OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET
 docker compose up -d
 docker compose ps            # wait until everything is "healthy"
 
-# 2. Install dependencies and run the API
+# 2. Install dependencies and create the database schema
 uv sync
+uv run alembic upgrade head
+
+# 3. Run the API
 uv run uvicorn skywatch.main:app --reload
 ```
 
@@ -109,7 +113,42 @@ Then open:
 - `http://localhost:8088`: Redpanda Console
 - `http://localhost:15673`: RabbitMQ management (`skywatch` / `skywatch`)
 
-Run the tests with `uv run pytest`.
+> Never commit `.env`: it holds your OpenSky credentials and is already in `.gitignore`.
+
+### Run the pipeline
+
+Each service is a separate process. Use one terminal per service:
+
+```bash
+uv run python -m skywatch.services.poller       # OpenSky -> flights.raw
+uv run python -m skywatch.services.normalizer   # flights.raw -> flights.positions (+ flights.dlq)
+```
+
+Check that data is flowing:
+
+```bash
+docker compose exec redpanda rpk topic consume flights.positions -n 3
+docker compose exec redpanda rpk topic consume flights.dlq -n 3   # empty is good
+```
+
+The poller spreads a daily credit budget evenly across the day (about 4,000 credits for a
+standard account, 400 anonymous), so leave it running without worrying about the limit.
+See [ADR 0003](docs/adr/0003-pace-polling-to-the-credit-budget.md).
+
+### Kafka topics
+
+| Topic | Contents | Key |
+|---|---|---|
+| `flights.raw` | One message per aircraft, exactly as polled | `icao24` |
+| `flights.positions` | Validated, cleaned, deduplicated positions | `icao24` |
+| `flights.dlq` | Rejected messages with the reason and the original bytes | original key |
+
+### Tests and linting
+
+```bash
+uv run pytest
+uv run ruff check .
+```
 
 ## 📡 Data and attribution
 
