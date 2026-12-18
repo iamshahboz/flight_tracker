@@ -27,5 +27,13 @@ class Settings(BaseSettings):
     kafka_raw_topic: str = "flights.raw"
     kafka_raw_partitions: int = 6
 
+    # Step 5: normalizer
+    kafka_positions_topic: str = "flights.positions"
+    kafka_positions_partitions: int = 6
+    kafka_dlq_topic: str = "flights.dlq"
+    normalizer_group: str = "skywatch-normalizer"
+    normalizer_batch_size: int = 500
+    dedupe_ttl_s: int = 3600
+
 
 settings = Settings()
