@@ -136,6 +136,24 @@ The poller spreads a daily credit budget evenly across the day (about 4,000 cred
 standard account, 400 anonymous), so leave it running without worrying about the limit.
 See [ADR 0003](docs/adr/0003-pace-polling-to-the-credit-budget.md).
 
+### Query API
+
+With the pipeline running, the API serves what the writer has stored (interactive docs at
+`http://localhost:8000/docs`):
+
+| Endpoint | Returns |
+|---|---|
+| `GET /v1/aircraft?bbox=west,south,east,north` | Live aircraft as GeoJSON, ready for a map |
+| `GET /v1/aircraft/nearby?lat=&lon=&radius_km=` | Aircraft within a radius, nearest first |
+| `GET /v1/aircraft/{icao24}` | Latest position of one aircraft |
+| `GET /v1/aircraft/{icao24}/history?start=&end=` | Stored positions in a time window |
+| `GET /v1/aircraft/{icao24}/trail?minutes=30` | Recent path as a GeoJSON LineString |
+| `GET /v1/stats` | How many aircraft are tracked right now |
+
+```bash
+curl "http://localhost:8000/v1/aircraft/nearby?lat=48.85&lon=2.35&radius_km=100"
+```
+
 ### Kafka topics
 
 | Topic | Contents | Key |
