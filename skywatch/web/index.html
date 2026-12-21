@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyWatch live map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+  body { font-family: system-ui, sans-serif; }
+  .plane { font-size: 18px; line-height: 18px; width: 18px; height: 18px; text-align: center;
+           text-shadow: 0 0 2px #000, 0 0 2px #000; transition: transform .6s linear; }
+  .panel { background: rgba(255,255,255,.92); padding: 8px 12px; border-radius: 6px;
+           box-shadow: 0 1px 5px rgba(0,0,0,.4); font-size: 13px; line-height: 1.5; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; }
+  .popup td { padding: 1px 8px 1px 0; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const STALE_MS = 5 * 60 * 1000;
+const LIMIT = 2000;
+
+const map = L.map("map", { preferCanvas: true }).setView([49, 7], 6);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 18,
+  attribution: "&copy; OpenStreetMap contributors | Flight data: OpenSky Network",
+}).addTo(map);
+
+const aircraft = new Map();   // icao24 -> { marker, seen }
+let source = null;            // the EventSource
+let trail = null;             // the trail drawn for the selected aircraft
+let eventsThisMinute = 0;
+
+// ---- helpers -------------------------------------------------------------------------
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (v, digits = 0) => (v == null ? "n/a" : Number(v).toFixed(digits));
+
+function colour(a) {
+  if (a.on_ground) return "#888";
+  const alt = a.altitude_m;
+  if (alt == null) return "#aaa";
+  if (alt < 3000) return "#ff9f1c";
+  if (alt < 9000) return "#2ec4b6";
+  return "#3a86ff";
+}
+
+function bounds(pad = 0.2) {
+  const b = map.getBounds().pad(pad);
+  return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((n) => +n.toFixed(4)).join(",");
+}
+
+// ---- markers -------------------------------------------------------------------------
+function upsert(a) {
+  const entry = aircraft.get(a.icao24);
+  const latlng = [a.latitude, a.longitude];
+  if (entry) {
+    entry.marker.setLatLng(latlng);
+    entry.data = a;
+    entry.seen = Date.now();
+    style(entry.marker, a);
+    return;
+  }
+  const marker = L.marker(latlng, {
+    icon: L.divIcon({ className: "", html: '<div class="plane">&#9650;</div>', iconSize: [18, 18] }),
+  }).addTo(map);
+  marker.on("click", () => showDetails(a.icao24));
+  aircraft.set(a.icao24, { marker, data: a, seen: Date.now() });
+  style(marker, a);
+}
+
+function style(marker, a) {
+  const el = marker.getElement();
+  if (!el || !el.firstChild) return;
+  el.firstChild.style.color = colour(a);
+  el.firstChild.style.transform = `rotate(${a.heading_deg ?? 0}deg)`;
+}
+
+function prune() {
+  const view = map.getBounds().pad(0.2);
+  for (const [id, entry] of aircraft) {
+    const stale = Date.now() - entry.seen > STALE_MS;
+    if (stale || !view.contains(entry.marker.getLatLng())) {
+      entry.marker.remove();
+      aircraft.delete(id);
+    }
+  }
+  document.getElementById("count").textContent = aircraft.size;
+}
+
+// ---- data: first a snapshot, then live updates ---------------------------------------
+async function loadSnapshot() {
+  try {
+    const res = await fetch(`/v1/aircraft?bbox=${bounds()}&limit=${LIMIT}`);
+    if (!res.ok) throw new Error(res.status);
+    const body = await res.json();
+    for (const f of body.features) {
+      const p = f.properties;
+      upsert({
+        icao24: p.icao24, callsign: p.callsign, latitude: f.geometry.coordinates[1],
+        longitude: f.geometry.coordinates[0], altitude_m: p.geo_altitude_m ?? p.baro_altitude_m,
+        heading_deg: p.heading_deg, velocity_ms: p.velocity_ms, on_ground: p.on_ground,
+        time: p.time,
+      });
+    }
+    document.getElementById("note").textContent = body.truncated ? "(showing the first " + LIMIT + ")" : "";
+  } catch (err) {
+    setStatus("#d00", "snapshot failed");
+  }
+  prune();
+}
+
+function setStatus(colourValue, text) {
+  document.getElementById("dot").style.background = colourValue;
+  document.getElementById("status").textContent = text;
+}
+
+function connect() {
+  if (source) source.close();
+  source = new EventSource(`/v1/stream?bbox=${bounds()}`);
+  source.onopen = () => setStatus("#2a2", "live");
+  source.onerror = () => setStatus("#e90", "reconnecting...");
+  source.addEventListener("position", (e) => {
+    eventsThisMinute += 1;
+    upsert(JSON.parse(e.data));
+  });
+}
+
+let timer = null;
+function viewChanged() {          // wait until the user stops moving the map
+  clearTimeout(timer);
+  timer = setTimeout(() => { loadSnapshot(); connect(); }, 600);
+}
+map.on("moveend", viewChanged);
+
+setInterval(prune, 10000);
+setInterval(() => {
+  document.getElementById("rate").textContent = eventsThisMinute;
+  eventsThisMinute = 0;
+}, 60000);
+
+// ---- details and trail for the clicked aircraft --------------------------------------
+async function showDetails(icao24) {
+  const entry = aircraft.get(icao24);
+  if (!entry) return;
+  const a = entry.data;
+  const row = (k, v) => `<tr><td>${k}</td><td><b>${esc(v)}</b></td></tr>`;
+  entry.marker.bindPopup(
+    `<table class="popup">` +
+    row("Callsign", a.callsign || "n/a") + row("ICAO24", a.icao24) +
+    row("Altitude", a.altitude_m == null ? "n/a" : `${num(a.altitude_m)} m / ${num(a.altitude_m * 3.28084)} ft`) +
+    row("Speed", a.velocity_ms == null ? "n/a" : `${num(a.velocity_ms * 3.6)} km/h / ${num(a.velocity_ms * 1.94384)} kt`) +
+    row("Heading", a.heading_deg == null ? "n/a" : `${num(a.heading_deg)}°`) +
+    row("On ground", a.on_ground ? "yes" : "no") + `</table>`
+  ).openPopup();
+  entry.marker.once("popupclose", () => { if (trail) { trail.remove(); trail = null; } });
+
+  try {
+    const res = await fetch(`/v1/aircraft/${icao24}/trail?minutes=60`);
+    const feature = await res.json();
+    if (trail) trail.remove();
+    if (feature.geometry) {
+      trail = L.geoJSON(feature, { style: { color: colour(a), weight: 3, opacity: 0.8 } }).addTo(map);
+    }
+  } catch (err) { /* the popup is still useful without a trail */ }
+}
+
+// ---- panels --------------------------------------------------------------------------
+const status = L.control({ position: "topright" });
+status.onAdd = () => {
+  const div = L.DomUtil.create("div", "panel");
+  div.innerHTML =
+    '<b>SkyWatch</b><br><span class="dot" id="dot" style="background:#999"></span>' +
+    '<span id="status">connecting...</span><br>Aircraft: <b id="count">0</b> <span id="note"></span><br>' +
+    'Updates/min: <b id="rate">0</b>';
+  return div;
+};
+status.addTo(map);
+
+const legend = L.control({ position: "bottomright" });
+legend.onAdd = () => {
+  const div = L.DomUtil.create("div", "panel legend");
+  div.innerHTML =
+    '<i style="background:#ff9f1c"></i>below 3,000 m<br>' +
+    '<i style="background:#2ec4b6"></i>3,000 to 9,000 m<br>' +
+    '<i style="background:#3a86ff"></i>above 9,000 m<br>' +
+    '<i style="background:#888"></i>on the ground';
+  return div;
+};
+legend.addTo(map);
+
+loadSnapshot();
+connect();
+</script>
+</body>
+</html>

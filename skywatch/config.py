@@ -39,5 +39,10 @@ class Settings(BaseSettings):
     writer_group: str = "skywatch-writer"
     writer_batch_size: int = 1000
 
+    # Step 8: live feed
+    live_stream_enabled: bool = True
+    live_max_subscribers: int = 100
+    live_queue_size: int = 1000
+
 
 settings = Settings()

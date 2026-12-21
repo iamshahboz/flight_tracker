@@ -149,10 +149,19 @@ With the pipeline running, the API serves what the writer has stored (interactiv
 | `GET /v1/aircraft/{icao24}/history?start=&end=` | Stored positions in a time window |
 | `GET /v1/aircraft/{icao24}/trail?minutes=30` | Recent path as a GeoJSON LineString |
 | `GET /v1/stats` | How many aircraft are tracked right now |
+| `GET /v1/stream?bbox=` | Live position updates (Server-Sent Events) |
 
 ```bash
 curl "http://localhost:8000/v1/aircraft/nearby?lat=48.85&lon=2.35&radius_km=100"
 ```
+
+### Live map
+
+Open **`http://localhost:8000/map`** with the pipeline running. Aircraft appear on a map and
+move as new positions arrive; click one for its details and the last hour of its path.
+Aircraft are coloured by altitude. The page loads a snapshot from the query API, then follows
+a Server-Sent Events stream (`GET /v1/stream?bbox=west,south,east,north`) limited to the area
+you are looking at. Map tiles and the Leaflet library load from the internet.
 
 ### Kafka topics
 
