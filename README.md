@@ -122,6 +122,7 @@ Each service is a separate process. Use one terminal per service:
 ```bash
 uv run python -m skywatch.services.poller       # OpenSky -> flights.raw
 uv run python -m skywatch.services.normalizer   # flights.raw -> flights.positions (+ flights.dlq)
+uv run python -m skywatch.services.writer       # flights.positions -> PostGIS + TimescaleDB
 ```
 
 Check that data is flowing:

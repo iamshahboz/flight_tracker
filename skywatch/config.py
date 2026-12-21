@@ -35,5 +35,9 @@ class Settings(BaseSettings):
     normalizer_batch_size: int = 500
     dedupe_ttl_s: int = 3600
 
+    # Step 6: storage writer
+    writer_group: str = "skywatch-writer"
+    writer_batch_size: int = 1000
+
 
 settings = Settings()

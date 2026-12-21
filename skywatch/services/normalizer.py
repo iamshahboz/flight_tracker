@@ -19,6 +19,7 @@ from typing import Protocol
 from pydantic import ValidationError
 
 from skywatch.opensky.models import StateVector
+from skywatch.streaming.consumer import RawRecord, run
 from skywatch.streaming.producer import SCHEMA_VERSION
 
 log = logging.getLogger("skywatch.normalizer")
@@ -28,17 +29,6 @@ MAX_AGE = timedelta(minutes=10)  # a position this old is not "live"
 MAX_SPEED_MS = 450.0  # ~Mach 1.3; nothing in civil traffic is faster
 MIN_ALTITUDE_M = -500.0
 MAX_ALTITUDE_M = 25_000.0
-
-
-@dataclass(frozen=True)
-class RawRecord:
-    """The bits of a Kafka record we need, decoupled from the client library."""
-
-    topic: str
-    partition: int
-    offset: int
-    key: bytes | None
-    value: bytes | None
 
 
 @dataclass(frozen=True)
@@ -262,40 +252,6 @@ class KafkaSink:
             )
 
 
-async def run(consumer, normalizer: Normalizer, batch_size: int, retry_wait_s: float = 5.0) -> None:
-    """Read batches, process them, commit. On any failure: rewind and try the same batch again."""
-    last_report = asyncio.get_running_loop().time()
-    while True:
-        batches = await consumer.getmany(timeout_ms=1000, max_records=batch_size)
-        records = [
-            RawRecord(m.topic, m.partition, m.offset, m.key, m.value)
-            for messages in batches.values()
-            for m in messages
-        ]
-        if records:
-            try:
-                await normalizer.process_batch(records)
-                await consumer.commit()
-            except Exception as exc:  # broker or Redis trouble: nothing was committed
-                log.warning(
-                    "batch of %d failed (%s: %s); retrying",
-                    len(records), type(exc).__name__, exc,
-                )
-                for tp, messages in batches.items():
-                    consumer.seek(tp, messages[0].offset)
-                await asyncio.sleep(retry_wait_s)
-                continue
-
-        now = asyncio.get_running_loop().time()
-        if now - last_report >= 30:
-            s = normalizer.stats
-            log.info(
-                "consumed=%d published=%d duplicates=%d rejected=%s",
-                s.consumed, s.published, s.duplicates, s.rejected or 0,
-            )
-            last_report = now
-
-
 async def main() -> None:
     from aiokafka import AIOKafkaConsumer
     from redis.asyncio import Redis
@@ -335,7 +291,16 @@ async def main() -> None:
             settings.kafka_positions_topic,
             settings.kafka_dlq_topic,
         )
-        await run(consumer, normalizer, settings.normalizer_batch_size)
+        await run(
+            consumer,
+            normalizer,
+            settings.normalizer_batch_size,
+            report=lambda: (
+                f"consumed={normalizer.stats.consumed} published={normalizer.stats.published} "
+                f"duplicates={normalizer.stats.duplicates} "
+                f"rejected={normalizer.stats.rejected or 0}"
+            ),
+        )
     finally:
         await consumer.stop()
         await producer.stop()
